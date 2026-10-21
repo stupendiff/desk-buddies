@@ -1,0 +1,14 @@
+{
+  "name": "desk-buddies",
+  "owner": {
+    "name": "stupendiff"
+  },
+  "description": "Small desktop companions for your Mac, set up by Claude.",
+  "plugins": [
+    {
+      "name": "todo-buddy",
+      "source": "./plugins/todo-buddy",
+      "description": "A walking avocado that reads out your open todos at set times."
+    }
+  ]
+}

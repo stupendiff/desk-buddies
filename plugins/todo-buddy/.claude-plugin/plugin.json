@@ -1,0 +1,11 @@
+{
+  "name": "todo-buddy",
+  "version": "0.1.0",
+  "description": "A walking avocado that reads out the open items in your markdown todo list a few times a day, on your Mac. Run /todo-buddy:setup to connect it.",
+  "author": {
+    "name": "stupendiff"
+  },
+  "homepage": "https://github.com/stupendiff/desk-buddies",
+  "repository": "https://github.com/stupendiff/desk-buddies",
+  "keywords": ["todo", "reminders", "macos", "desktop"]
+}
