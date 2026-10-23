@@ -1,16 +1,18 @@
 """Todo buddy — a walking avocado that reads out your todo list a few times a day.
 
 Run by launchd (com.stupendiff.todo-buddy) at the times in config.json; the time of
-day picks the message. Reads the todo file only; never writes to it.
+day picks the message. Each item has a checkbox: ticking it marks the line `- [x]` in
+the todo file, and the next walk-in clears ticked items (todolist.py does the writing).
 
 Config: ~/Library/Application Support/todo-buddy/config.json (or $TODO_BUDDY_CONFIG),
 written by the plugin's setup skill.
 
-Test by hand:  python3 buddy.py [slot name, e.g. morning]
+    python3 buddy.py              # scheduled run: skips weekends unless they're switched on
+    python3 buddy.py --now        # show it now, any day
+    python3 buddy.py morning      # a particular slot, any day
 """
 import json
 import os
-import re
 import sys
 import threading
 import time
@@ -22,9 +24,9 @@ import webview
 from PyObjCTools import AppHelper
 from webview.platforms.cocoa import BrowserView
 
+import todolist
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-CONFIG_FILE = os.environ.get("TODO_BUDDY_CONFIG") or os.path.expanduser(
-    "~/Library/Application Support/todo-buddy/config.json")
 
 WIN_W, WIN_H = 340, 480
 MARGIN = 12
@@ -34,6 +36,7 @@ DEFAULTS = {
     "section": "Today",          # "" reads every open item in the file
     "weekdays_only": True,
     "snooze_minutes": 30,
+    "character": "avocado",      # or the path to a Lottie .json
     "slots": [
         {"name": "morning",   "time": "10:00", "title": "Your day looks like",            "show": 5},
         {"name": "afternoon", "time": "14:00", "title": "Important things to close",      "show": 3},
@@ -45,67 +48,57 @@ DEFAULTS = {
 
 def load_config():
     cfg = dict(DEFAULTS)
-    try:
-        with open(CONFIG_FILE) as f:
-            cfg.update(json.load(f))
-    except OSError:
-        pass
+    cfg.update(todolist.load_config())
     cfg["todo_file"] = os.path.expanduser(cfg["todo_file"])
     return cfg
 
 
 CFG = load_config()
+ARGS = sys.argv[1:]
 
 
 def pick_slot():
     slots = CFG["slots"]
-    if len(sys.argv) > 1:
-        for s in slots:
-            if s["name"] == sys.argv[1]:
-                return s
+    for s in slots:
+        if s["name"] in ARGS:
+            return s
     # The latest slot that has started; before the first one, the first one.
     now = datetime.now().strftime("%H:%M")
     started = [s for s in slots if s["time"] <= now]
     return max(started, key=lambda s: s["time"]) if started else min(slots, key=lambda s: s["time"])
 
 
-def read_todos():
-    """Open top-level checkbox items under '## <section>' (or the whole file), trimmed to their headline."""
-    try:
-        with open(CFG["todo_file"]) as f:
-            lines = f.read().splitlines()
-    except OSError:
-        return []
-    section = CFG["section"].strip()
-    items, in_section = [], not section
-    for line in lines:
-        if section and line.startswith("## "):
-            in_section = line[3:].strip() == section
-            continue
-        m = re.match(r"[-*] \[ \] (.*)", line)
-        if in_section and m:
-            text = m.group(1).split(" — ")[0]
-            text = re.sub(r"↳\S+", "", text).replace("`", "").strip()
-            items.append(text if len(text) <= 70 else text[:67] + "…")
-    return items
-
-
 def build_message(slot):
-    items = read_todos()
+    """What the bubble says. `{n}` in `sub` is the open count, kept live as items are ticked."""
+    items = todolist.open_items(CFG["todo_file"], CFG["section"].strip())
     where = f"under {CFG['section']}" if CFG["section"] else "on your list"
     if not items:
         sub = f"Nothing open {where}. Enjoy it."
     elif slot.get("carry"):
-        sub = f"{len(items)} still open. Carry these into tomorrow:"
+        sub = "{n} still open. Carry these into tomorrow:"
     else:
-        sub = f"{len(items)} open {where}. Top {min(slot['show'], len(items))}:"
-    return {"title": slot["title"], "sub": sub, "items": items[: slot["show"]],
+        sub = "{n} open %s. Top %d:" % (where, min(slot["show"], len(items)))
+    return {"title": slot["title"], "sub": sub, "open": len(items),
+            "items": [{k: it[k] for k in ("line", "raw", "text")} for it in items[: slot["show"]]],
             "more": max(0, len(items) - slot["show"]),
             "file": os.path.basename(CFG["todo_file"])}
 
 
-def read_file(name):
-    with open(os.path.join(HERE, name)) as f:
+def prune():
+    """Clear the items ticked since the last walk-in."""
+    gone = todolist.prune_done(CFG["todo_file"], CFG["section"].strip())
+    if gone:
+        print(f"[buddy] cleared {gone} ticked item(s)", flush=True)
+
+
+def character_file():
+    name = CFG.get("character") or "avocado"
+    path = os.path.join(HERE, "avocado.json") if name == "avocado" else os.path.expanduser(name)
+    return path if os.path.exists(path) else os.path.join(HERE, "avocado.json")
+
+
+def read_file(path):
+    with open(path) as f:
         return f.read()
 
 
@@ -140,11 +133,18 @@ HTML = """
   .title { font-size: 15px; font-weight: 700; margin-bottom: 3px; }
   .sub   { font-size: 12px; color: #5b6b5b; margin-bottom: 8px; }
   ul     { list-style: none; max-height: 170px; overflow-y: auto; }
-  li     { font-size: 13px; line-height: 1.35; padding: 4px 0 4px 16px; position: relative;
-           border-top: 1px solid #ece8d8; }
+  li     { font-size: 13px; line-height: 1.35; padding: 4px 0; border-top: 1px solid #ece8d8; }
   li:first-child { border-top: none; }
-  li::before { content: ""; position: absolute; left: 2px; top: 10px;
-               width: 7px; height: 7px; border-radius: 50%; background: #7cb342; }
+  li label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+  li input { -webkit-appearance: none; appearance: none; flex: none; position: relative;
+             width: 14px; height: 14px; margin-top: 2px; cursor: pointer;
+             border: 1.5px solid #7cb342; border-radius: 4px; background: #fff; }
+  li input:checked { background: #7cb342; }
+  li input:checked::after { content: ""; position: absolute; left: 3.5px; top: 0.5px;
+             width: 3px; height: 7px; border: solid #fff; border-width: 0 2px 2px 0;
+             transform: rotate(45deg); }
+  li.done span { color: #8a958a; text-decoration: line-through; }
+  .note  { font-size: 11px; color: #b45309; }
   .more  { font-size: 12px; color: #5b6b5b; margin-top: 4px; }
   .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; }
   button { font: inherit; font-size: 12px; border-radius: 8px; padding: 6px 12px; cursor: pointer; }
@@ -180,16 +180,45 @@ HTML = """
 let MSG = __MSG__;
 const anim = lottie.loadAnimation({
   container: document.getElementById('avo'), renderer: 'svg',
-  loop: true, autoplay: false, animationData: __AVOCADO__,
+  loop: true, autoplay: false, animationData: __CHARACTER__,
 });
 
 function fill() {
   document.getElementById('title').textContent = MSG.title;
-  document.getElementById('sub').textContent = MSG.sub;
+  showCount();
   const ul = document.getElementById('items');
   ul.innerHTML = '';
-  MSG.items.forEach(t => { const li = document.createElement('li'); li.textContent = t; ul.appendChild(li); });
+  MSG.items.forEach(it => {
+    const li = document.createElement('li'), label = document.createElement('label');
+    const box = document.createElement('input'), span = document.createElement('span');
+    box.type = 'checkbox';
+    box.onchange = () => tick(li, box, it);
+    span.textContent = it.text;
+    label.append(box, span); li.appendChild(label); ul.appendChild(li);
+  });
   document.getElementById('more').textContent = MSG.more ? `+ ${MSG.more} more in ${MSG.file}` : '';
+}
+
+function showCount() {
+  document.getElementById('sub').textContent = MSG.sub.replace('{n}', MSG.open);
+}
+
+// Tick or untick in the file. If the file changed under us, put the box back.
+function tick(li, box, it) {
+  window.pywebview.api.toggle(it.line, it.raw, box.checked).then(ok => {
+    if (!ok) {
+      box.checked = !box.checked;
+      if (!li.querySelector('.note')) {
+        const note = document.createElement('div');
+        note.className = 'note'; note.textContent = `Changed in ${MSG.file}; open it there.`;
+        li.appendChild(note);
+      }
+      return;
+    }
+    li.classList.toggle('done', box.checked);
+    MSG.open += box.checked ? -1 : 1;
+    showCount();
+  });
 }
 
 function chime() {
@@ -242,6 +271,16 @@ class Api:
     def __init__(self):
         self._window = None  # underscore: pywebview exposes public attributes to JS
 
+    def toggle(self, line, raw, done):
+        try:
+            ok = todolist.set_done(CFG["todo_file"], int(line), raw, bool(done))
+        except Exception as e:
+            print(f"[buddy] tick error: {e!r}", flush=True)
+            return False
+        print(f"[buddy] {'ticked' if done else 'unticked'}: {raw.strip()[:60]}"
+              + ("" if ok else " (not found, nothing written)"), flush=True)
+        return ok
+
     def close(self):
         print("[buddy] got it", flush=True)
         os._exit(0)
@@ -254,6 +293,7 @@ class Api:
         try:
             AppHelper.callAfter(self._window.native.orderOut_, None)
             time.sleep(CFG["snooze_minutes"] * 60)
+            prune()
             self._window.evaluate_js(f"MSG = {json.dumps(build_message(pick_slot()))}; fill();")
             AppHelper.callAfter(self._window.native.orderFrontRegardless)
             self._window.evaluate_js("enter()")
@@ -304,12 +344,13 @@ def float_everywhere(window, previous_app):
 
 
 def main():
-    scheduled = len(sys.argv) == 1
+    scheduled = not ARGS
     if scheduled and CFG["weekdays_only"] and datetime.now().weekday() >= 5:  # Sat=5, Sun=6
         return
+    prune()
     html = (HTML
-            .replace("__LOTTIE__", read_file("lottie_light.min.js"))
-            .replace("__AVOCADO__", read_file("avocado.json"))
+            .replace("__LOTTIE__", read_file(os.path.join(HERE, "lottie_light.min.js")))
+            .replace("__CHARACTER__", read_file(character_file()))
             .replace("__SNOOZE__", str(CFG["snooze_minutes"]))
             .replace("__MSG__", json.dumps(build_message(pick_slot()))))
     # Accessory from the start (pywebview sets 'regular' on import): no Dock icon, and
