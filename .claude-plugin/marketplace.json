@@ -9,6 +9,11 @@
       "name": "todo-buddy",
       "source": "./plugins/todo-buddy",
       "description": "Your TODO.md, and a walking avocado that reads it out at set times and lets you tick items off."
+    },
+    {
+      "name": "water-buddy",
+      "source": "./plugins/water-buddy",
+      "description": "A glass and its alarm clock that pop up through the day to get you drinking, with a goal fitted to you and one tap to log."
     }
   ]
 }

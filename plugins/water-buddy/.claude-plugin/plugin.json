@@ -1,0 +1,11 @@
+{
+  "name": "water-buddy",
+  "version": "0.1.0",
+  "description": "A glass and its alarm clock pop up on your Mac through the day to get you drinking. A daily goal fitted to you, one tap to log a drink. Commands: /water-buddy:setup, run, log, today, remove.",
+  "author": {
+    "name": "stupendiff"
+  },
+  "homepage": "https://github.com/stupendiff/desk-buddies",
+  "repository": "https://github.com/stupendiff/desk-buddies",
+  "keywords": ["water", "hydration", "reminders", "macos", "desktop"]
+}
