@@ -384,21 +384,29 @@ PAGE = r"""<!DOCTYPE html>
                border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
   form button { font: inherit; font-size: 12px; padding: 6px 10px; border-radius: 8px; cursor: pointer;
                 border: 1px solid var(--green); background: var(--green); color: #fff; }
-  #feedback { max-width: 1180px; margin: 16px auto 0; }
-  #feedback summary { cursor: pointer; color: var(--muted); font-size: 13px; width: max-content; }
-  #feedback summary:hover { color: var(--ink); }
-  #feedback .fb { background: var(--card); border: 1px solid var(--line); border-radius: 14px;
-                  padding: 14px; margin-top: 8px; max-width: 560px; }
-  #feedback textarea { display: block; width: 100%; min-height: 90px; font: inherit; padding: 8px;
-                       border-radius: 8px; border: 1px solid var(--line); background: var(--bg);
-                       color: var(--ink); resize: vertical; margin: 8px 0; }
-  #feedback .row { display: flex; gap: 10px; align-items: center; }
-  #feedback .row span { color: var(--muted); font-size: 12px; flex: 1; }
-  #feedback .row span.warn { color: var(--amber); }
-  #feedback button { font: inherit; font-size: 12px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
-                     border: 1px solid var(--green); background: var(--green); color: #fff; }
-  #feedback button:disabled { opacity: 0.5; cursor: default; }
-  body.shut #feedback { display: none; }
+  footer { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; padding: 8px 16px;
+           background: var(--bg); border-top: 1px solid var(--line);
+           display: flex; justify-content: center; font-size: 12px; color: var(--muted); }
+  footer[hidden] { display: none; }
+  footer button { font: inherit; background: none; border: 0; color: var(--muted); cursor: pointer;
+                  text-decoration: underline; text-underline-offset: 3px; }
+  footer button:hover { color: var(--ink); }
+  dialog { margin: auto; width: min(480px, calc(100vw - 32px)); background: var(--card); color: var(--ink);
+           border: 1px solid var(--line); border-radius: 14px; padding: 18px;
+           box-shadow: 0 20px 50px rgba(0,0,0,0.3); }
+  dialog::backdrop { background: rgba(20, 26, 20, 0.45); }
+  dialog h2 { margin-bottom: 6px; }
+  dialog textarea { display: block; width: 100%; min-height: 120px; font: inherit; padding: 8px;
+                    border-radius: 8px; border: 1px solid var(--line); background: var(--bg);
+                    color: var(--ink); resize: vertical; margin: 10px 0; }
+  dialog .row { display: flex; gap: 8px; align-items: center; }
+  dialog .row span { color: var(--muted); font-size: 12px; flex: 1; }
+  dialog .row span.warn { color: var(--amber); }
+  dialog button { font: inherit; font-size: 12px; padding: 6px 12px; border-radius: 8px; cursor: pointer; }
+  dialog .cancel { background: transparent; border: 1px solid var(--line); color: var(--muted); }
+  dialog .send { border: 1px solid var(--green); background: var(--green); color: #fff; }
+  dialog .send:disabled { opacity: 0.5; cursor: default; }
+  body.shut footer { display: none; }
 </style>
 </head>
 <body>
@@ -409,16 +417,16 @@ PAGE = r"""<!DOCTYPE html>
 </header>
 <div id="closed" role="status"><h2 id="closed-title"></h2><p id="closed-text"></p></div>
 <main id="main"><div class="col" id="left"></div><div class="col" id="right"></div></main>
-<details id="feedback" hidden>
-  <summary>Feedback for the maker</summary>
-  <div class="fb">
-    <div class="hint">What's working, what isn't, what you wish it did. This goes to the person who
-      makes todo-buddy: only what you type here, plus the plugin and macOS versions. Never your list.
-      Add your email if you'd like a reply.</div>
-    <textarea id="fb-text" maxlength="2000" aria-label="Your feedback"></textarea>
-    <div class="row"><span id="fb-note"></span><button id="fb-send">Send</button></div>
-  </div>
-</details>
+<footer id="footer" hidden><button id="fb-open">Send feedback to the maker</button></footer>
+<dialog id="fb-dialog" aria-labelledby="fb-title">
+  <h2 id="fb-title">Feedback</h2>
+  <div class="hint">What's working, what isn't, what you wish it did. This goes to the person who
+    makes todo-buddy: only what you type here, plus the plugin and macOS versions. Never your list.
+    Add your email if you'd like a reply.</div>
+  <textarea id="fb-text" maxlength="2000" aria-label="Your feedback"></textarea>
+  <div class="row"><span id="fb-note"></span>
+    <button class="cancel" id="fb-cancel">Cancel</button><button class="send" id="fb-send">Send</button></div>
+</dialog>
 <script>
 const TOKEN = "__TOKEN__";
 let S = null, busy = false, inflight = Promise.resolve();
@@ -551,7 +559,7 @@ function section(list, first) {
 
 function render() {
   if (busy) return;
-  document.getElementById("feedback").hidden = !S.feedback;
+  document.getElementById("footer").hidden = !S.feedback;
   document.getElementById("file").textContent = S.file;
   const left = document.getElementById("left"), right = document.getElementById("right");
   left.innerHTML = ""; right.innerHTML = "";
@@ -640,6 +648,18 @@ document.getElementById("close-board").onclick = async () => {
 };
 
 // Feedback: not a change to the file, so no version; the server passes it on and keeps nothing.
+const fbDialog = document.getElementById("fb-dialog");
+document.getElementById("fb-open").onclick = () => {
+  const el = document.getElementById("fb-note"); el.textContent = ""; el.className = "";
+  busy = true;                       // no re-render under the popup
+  fbDialog.showModal(); document.getElementById("fb-text").focus();
+};
+document.getElementById("fb-cancel").onclick = () => fbDialog.close();
+fbDialog.addEventListener("close", () => { busy = false; });
+fbDialog.addEventListener("click", e => {        // a click on the dimmed backdrop closes it
+  const r = fbDialog.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) fbDialog.close();
+});
 document.getElementById("fb-send").onclick = async () => {
   const ta = document.getElementById("fb-text"), btn = document.getElementById("fb-send");
   const el = document.getElementById("fb-note"), message = ta.value.trim();
@@ -651,7 +671,8 @@ document.getElementById("fb-send").onclick = async () => {
         data = await r.json(); }
   catch (e) { r = { status: 0 }; }
   btn.disabled = false;
-  if (r.status === 200) { ta.value = ""; el.textContent = "Sent. Thank you."; }
+  if (r.status === 200) { ta.value = ""; el.textContent = "Sent. Thank you.";
+                          setTimeout(() => fbDialog.close(), 1200); }
   else { el.textContent = data.error || "Couldn't send it. Try again later."; el.className = "warn"; }
 };
 
