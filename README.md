@@ -47,6 +47,8 @@ If the list is longer than the bubble, **+ N more** opens it in place (up to 10 
 
 `/todo-buddy:board`, or **Open the full list** in the popup, opens your list on a local page in the browser, with **Parked** beside it. Drag a row or use its arrows to reorder; the top of the list is what the avocado shows. Click an item's words to edit them. Tick to finish, or × to drop it (with Undo). Every change saves to the file as it's made.
 
+Under the lists, **Feedback for the maker** sends a note straight to me. Only what you type goes, plus the plugin and macOS versions. Never your list.
+
 The page runs on 127.0.0.1 only, behind a random token, and stops itself after 15 minutes unused. If the file changes while it's open (a command, the popup, your editor), it writes nothing and reloads what's there.
 
 ### Parked

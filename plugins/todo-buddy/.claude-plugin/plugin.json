@@ -1,6 +1,6 @@
 {
   "name": "todo-buddy",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Your TODO.md, plus a walking avocado that reads it out a few times a day on your Mac and lets you tick items off, and a board in the browser to reorder and park things. Commands: /todo-buddy:setup, run, add, done, drop, board, remove.",
   "author": {
     "name": "stupendiff"

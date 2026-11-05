@@ -22,6 +22,7 @@ CLI = os.path.join(ROOT, "scripts", "todo.py")
 _SANDBOX = tempfile.mkdtemp()
 os.environ["TODO_BUDDY_HOME"] = _SANDBOX
 os.environ.pop("TODO_BUDDY_CONFIG", None)
+os.environ["TODO_BUDDY_FEEDBACK_URL"] = ""   # never the real Sheet; feedback tests use a fake one
 sys.path.insert(0, os.path.join(ROOT, "app"))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
@@ -499,6 +500,76 @@ class BoardServerTests(FileCase):
         self.assertEqual(status, 200)
         self.assertTrue(after["undo"])
         self.assertIn("Dropped", after["note"])
+
+
+class FeedbackTests(BoardServerTests):
+    """The Feedback box: only the message and versions leave, and only when it's switched on."""
+
+    def setUp(self):
+        super().setUp()
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        got = self.got = []
+
+        class Script(BaseHTTPRequestHandler):      # behaves like an Apps Script web app
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                got.append(json.loads(self.rfile.read(n)))
+                self.send_response(302)
+                self.send_header("Location", "/echo")
+                self.end_headers()
+
+            def do_GET(self):
+                body = json.dumps({"ok": True}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.script = ThreadingHTTPServer(("127.0.0.1", 0), Script)
+        threading.Thread(target=self.script.serve_forever, daemon=True).start()
+        self.old_url = board.FEEDBACK_URL
+
+    def tearDown(self):
+        board.FEEDBACK_URL = self.old_url
+        self.script.shutdown()
+        self.script.server_close()
+        super().tearDown()
+
+    def test_off_by_default_hides_the_box_and_refuses(self):
+        board.FEEDBACK_URL = ""
+        self.assertFalse(self.call("/api/state")[1]["feedback"])
+        self.assertEqual(self.call("/api/feedback", {"message": "hi"})[0], 404)
+        self.assertEqual(self.got, [])
+
+    def test_sends_only_the_message_and_versions(self):
+        board.FEEDBACK_URL = "http://127.0.0.1:%d/exec" % self.script.server_address[1]
+        self.assertTrue(self.call("/api/state")[1]["feedback"])
+        status, body = self.call("/api/feedback", {"message": "  Love the board  ",
+                                                   "version": "x", "extra": "nope"})
+        self.assertEqual((status, body), (200, {"sent": True}))
+        self.assertEqual(len(self.got), 1)
+        self.assertEqual(sorted(self.got[0]), ["message", "os", "plugin", "version"])
+        self.assertEqual(self.got[0]["message"], "Love the board")
+        self.assertEqual(self.read(), SAMPLE)                    # the list is never touched
+
+    def test_empty_too_long_and_offline_say_so(self):
+        board.FEEDBACK_URL = "http://127.0.0.1:%d/exec" % self.script.server_address[1]
+        self.assertEqual(self.call("/api/feedback", {"message": "   "})[0], 400)
+        self.assertEqual(self.call("/api/feedback", {"message": "x" * 2001})[0], 400)
+        self.assertEqual(self.got, [])
+        board.FEEDBACK_URL = "http://127.0.0.1:9/exec"           # nothing listens there
+        status, body = self.call("/api/feedback", {"message": "hello"})
+        self.assertEqual(status, 502)
+        self.assertIn("Couldn't send", body["error"])
+
+    def test_needs_the_token(self):
+        board.FEEDBACK_URL = "http://127.0.0.1:%d/exec" % self.script.server_address[1]
+        self.assertEqual(self.call("/api/feedback", {"message": "hi"}, token="nope")[0], 403)
+        self.assertEqual(self.got, [])
 
 
 class ReviewAndSyncTests(unittest.TestCase):

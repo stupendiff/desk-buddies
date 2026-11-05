@@ -16,12 +16,17 @@ another site open in the browser can't write to the file. It stops itself after 
 with no request; an open page pings it once a minute. A board still running older code (from
 before a plugin update) is replaced the next time one is opened.
 
+Feedback: when FEEDBACK_URL is set, the page has a Feedback box. What's typed there goes, with
+the plugin and macOS versions and nothing else (never the list), to the maker's Google Sheet
+through an Apps Script web app (feedback/Code.gs at the repo root). Unset, there's no box.
+
 Stdlib only, so it runs with any Python 3.9+.
 """
 import argparse
 import hashlib
 import json
 import os
+import platform
 import secrets
 import subprocess
 import sys
@@ -39,6 +44,52 @@ import todolist  # noqa: E402
 STATE_FILE = os.path.join(todolist.HOME_DIR, "board.json")
 LOGS = os.environ.get("TODO_BUDDY_LOGS") or os.path.expanduser("~/Library/Logs/todo-buddy")
 IDLE_MINUTES = 15
+# The maker's Apps Script web app (feedback/Code.gs). Empty: no Feedback box on the page.
+FEEDBACK_URL = os.environ.get(
+    "TODO_BUDDY_FEEDBACK_URL",
+    "https://script.google.com/macros/s/AKfycbxoyl0kxwVGY7oCwNhBZ68d-OnS2MA-RgYb0iL2nKuqBdvZyJFDAvFiiLfPEAB-R6x8Xw/exec")
+FEEDBACK_MAX = 2000
+
+
+def plugin_version():
+    """This copy's version: VERSION beside it once installed, else the plugin's own plugin.json."""
+    try:
+        with open(os.path.join(HERE, "VERSION")) as f:
+            return f.read().strip()
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(HERE, "..", ".claude-plugin", "plugin.json")) as f:
+            return json.load(f).get("version", "")
+    except (OSError, ValueError):
+        return ""
+
+
+def send_feedback(message):
+    """(status, payload). Sends only the message and the two versions; nothing is kept here."""
+    message = str(message or "").strip()
+    if not FEEDBACK_URL:
+        return 404, {"error": "Feedback isn't switched on in this version."}
+    if not message:
+        return 400, {"error": "Type something first."}
+    if len(message) > FEEDBACK_MAX:
+        return 400, {"error": "That's over %d characters; trim it a little." % FEEDBACK_MAX}
+    data = json.dumps({"plugin": "todo-buddy", "version": plugin_version(),
+                       "os": platform.mac_ver()[0] or platform.system(),
+                       "message": message}).encode("utf-8")
+    req = urllib.request.Request(FEEDBACK_URL, data=data,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        # Apps Script answers a POST with a redirect to the result, which urllib follows.
+        with urllib.request.urlopen(req, timeout=15) as r:
+            reply = json.loads(r.read().decode("utf-8") or "{}")
+    except (OSError, ValueError) as e:
+        print("[board] feedback not sent: %r" % e, flush=True)
+        return 502, {"error": "Couldn't send it (are you online?). Nothing was saved; try again later."}
+    if not reply.get("ok"):
+        return 502, {"error": "It didn't go through (%s). Try again in a minute."
+                     % (reply.get("error") or "no answer")}
+    return 200, {"sent": True}
 
 
 def _code_version():
@@ -70,6 +121,7 @@ class Board(object):
         slots = cfg.get("slots") or []
         out = todolist.snapshot(self.path, cfg)
         out.update({"file": self.path, "note": note, "undo": bool(self.trash),
+                    "feedback": bool(FEEDBACK_URL),
                     "show": slots[0].get("show", 5) if slots else 5})
         return out
 
@@ -138,6 +190,8 @@ def _handler(board):
                 body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
             except ValueError:
                 return self._send(400, {"error": "Not JSON."})
+            if route == "/api/feedback":
+                return self._send(*send_feedback(body.get("message")))
             status, payload = board.change(route[len("/api/"):], body)
             self._send(status, payload)
 
@@ -330,6 +384,21 @@ PAGE = r"""<!DOCTYPE html>
                border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
   form button { font: inherit; font-size: 12px; padding: 6px 10px; border-radius: 8px; cursor: pointer;
                 border: 1px solid var(--green); background: var(--green); color: #fff; }
+  #feedback { max-width: 1180px; margin: 16px auto 0; }
+  #feedback summary { cursor: pointer; color: var(--muted); font-size: 13px; width: max-content; }
+  #feedback summary:hover { color: var(--ink); }
+  #feedback .fb { background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+                  padding: 14px; margin-top: 8px; max-width: 560px; }
+  #feedback textarea { display: block; width: 100%; min-height: 90px; font: inherit; padding: 8px;
+                       border-radius: 8px; border: 1px solid var(--line); background: var(--bg);
+                       color: var(--ink); resize: vertical; margin: 8px 0; }
+  #feedback .row { display: flex; gap: 10px; align-items: center; }
+  #feedback .row span { color: var(--muted); font-size: 12px; flex: 1; }
+  #feedback .row span.warn { color: var(--amber); }
+  #feedback button { font: inherit; font-size: 12px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+                     border: 1px solid var(--green); background: var(--green); color: #fff; }
+  #feedback button:disabled { opacity: 0.5; cursor: default; }
+  body.shut #feedback { display: none; }
 </style>
 </head>
 <body>
@@ -340,6 +409,16 @@ PAGE = r"""<!DOCTYPE html>
 </header>
 <div id="closed" role="status"><h2 id="closed-title"></h2><p id="closed-text"></p></div>
 <main id="main"><div class="col" id="left"></div><div class="col" id="right"></div></main>
+<details id="feedback" hidden>
+  <summary>Feedback for the maker</summary>
+  <div class="fb">
+    <div class="hint">What's working, what isn't, what you wish it did. This goes to the person who
+      makes todo-buddy: only what you type here, plus the plugin and macOS versions. Never your list.
+      Add your email if you'd like a reply.</div>
+    <textarea id="fb-text" maxlength="2000" aria-label="Your feedback"></textarea>
+    <div class="row"><span id="fb-note"></span><button id="fb-send">Send</button></div>
+  </div>
+</details>
 <script>
 const TOKEN = "__TOKEN__";
 let S = null, busy = false, inflight = Promise.resolve();
@@ -472,6 +551,7 @@ function section(list, first) {
 
 function render() {
   if (busy) return;
+  document.getElementById("feedback").hidden = !S.feedback;
   document.getElementById("file").textContent = S.file;
   const left = document.getElementById("left"), right = document.getElementById("right");
   left.innerHTML = ""; right.innerHTML = "";
@@ -557,6 +637,22 @@ document.getElementById("close-board").onclick = async () => {
   await inflight;
   try { await fetch("/api/close", { method: "POST", headers: { "X-Board-Token": TOKEN } }); } catch (e) {}
   shut("Board closed.", "Your changes are saved. Run /todo-buddy:board to open it again.");
+};
+
+// Feedback: not a change to the file, so no version; the server passes it on and keeps nothing.
+document.getElementById("fb-send").onclick = async () => {
+  const ta = document.getElementById("fb-text"), btn = document.getElementById("fb-send");
+  const el = document.getElementById("fb-note"), message = ta.value.trim();
+  if (!message) { el.textContent = "Type something first."; el.className = "warn"; return; }
+  btn.disabled = true; el.className = ""; el.textContent = "Sending…";
+  let r, data = {};
+  try { r = await fetch("/api/feedback", { method: "POST", body: JSON.stringify({ message }),
+          headers: { "X-Board-Token": TOKEN, "Content-Type": "application/json" } });
+        data = await r.json(); }
+  catch (e) { r = { status: 0 }; }
+  btn.disabled = false;
+  if (r.status === 200) { ta.value = ""; el.textContent = "Sent. Thank you."; }
+  else { el.textContent = data.error || "Couldn't send it. Try again later."; el.className = "warn"; }
 };
 
 // Keeps the server alive while the tab is open, and picks up changes made elsewhere.
