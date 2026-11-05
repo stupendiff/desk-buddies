@@ -4,7 +4,7 @@ Small desktop companions for your Mac. Claude Code installs them and connects th
 
 | Plugin | What it does |
 |---|---|
-| `todo-buddy` | Keeps your `TODO.md`, and sends a walking avocado to the bottom-left of the screen at set times (10:00, 14:00 and 18:00 by default) to read out the open items. Tick them off right in the popup. |
+| `todo-buddy` | Keeps your `TODO.md`, and sends a walking avocado to the bottom-left of the screen at set times (10:00, 14:00 and 18:00 by default) to read out the open items. Tick them off right in the popup, and reorder or park them on a board in your browser. |
 | `water-buddy` | A glass and its alarm clock pop up at the bottom-right every hour (09:00 to 19:00 by default) with your water so far against a daily goal fitted to you. One tap logs a drink. It stays away once you've hit the goal. |
 
 Each buddy floats over every app, full-screen ones included, without taking focus.
@@ -31,6 +31,8 @@ Setup checks your Mac, finds or creates your `TODO.md`, asks when the avocado sh
 | `/todo-buddy:run` | Show the avocado now | "show my todos now" |
 | `/todo-buddy:add` | Add an item to `TODO.md` (works before setup too) | "add call the bank to my todo" |
 | `/todo-buddy:done` | Tick an item off | "mark the bank call done" |
+| `/todo-buddy:drop` | Take an item off without ticking it: you're not doing it | "drop the gym thing from my list" |
+| `/todo-buddy:board` | Open the whole list in your browser to reorder, park, edit, tick or drop | "reprioritise my todo" |
 | `/todo-buddy:remove` | Stop the popups for good. `TODO.md` stays | "I don't want to be reminded anymore" |
 
 ### How ticking works
@@ -38,6 +40,24 @@ Setup checks your Mac, finds or creates your `TODO.md`, asks when the avocado sh
 Each item in the popup has a checkbox. Ticking one changes its line to `- [x]` in `TODO.md` straight away, and unticking it puts it back. The avocado's next walk-in clears the ticked items, along with their indented sub-items. It only clears them under the heading it reads (`## Today` by default). Ticked items anywhere else in the file are left alone.
 
 So, unlike most reminders, **the avocado edits your todo file**. It only ever changes the checkbox on a line, removes ticked items, or adds the items you ask for. Every other line stays byte for byte.
+
+If the list is longer than the bubble, **+ N more** opens it in place (up to 10 items), and **Open the full list** opens the board.
+
+### The board
+
+`/todo-buddy:board`, or **Open the full list** in the popup, opens your list on a local page in the browser, with **Parked** beside it. Drag a row or use its arrows to reorder; the top of the list is what the avocado shows. Click an item's words to edit them. Tick to finish, or × to drop it (with Undo). Every change saves to the file as it's made.
+
+The page runs on 127.0.0.1 only, behind a random token, and stops itself after 15 minutes unused. If the file changes while it's open (a command, the popup, your editor), it writes nothing and reloads what's there.
+
+### Parked
+
+Things that aren't for today but shouldn't be lost go under `## Parked`, as plain bullets with no checkbox. Say "park this" to `/todo-buddy:add`, or drag an item there on the board. The avocado leaves them out of its daily walk-ins. Setup can turn on a weekly review (say, Thursday 18:30) when it brings them back for a look. It's off by default.
+
+### Updates
+
+The schedule runs a copy of the app in `~/Library/Application Support/todo-buddy/`. After the plugin updates, any todo-buddy command, and a small hook at the start of each Claude Code session, brings that copy up to date. You don't need to run setup again.
+
+Third-party marketplaces don't update on their own unless you turn that on. In `/plugin`, open **Marketplaces**, pick `desk-buddies`, and choose **Enable auto-update**. Or update by hand from the same place with **Update marketplace**. Either way, run `/reload-plugins` afterwards (or start a new session).
 
 ## water-buddy
 

@@ -8,7 +8,7 @@
     {
       "name": "todo-buddy",
       "source": "./plugins/todo-buddy",
-      "description": "Your TODO.md, and a walking avocado that reads it out at set times and lets you tick items off."
+      "description": "Your TODO.md, a walking avocado that reads it out at set times and lets you tick items off, and a board to reorder and park things."
     },
     {
       "name": "water-buddy",

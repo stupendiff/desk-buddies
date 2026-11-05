@@ -14,4 +14,4 @@ Below, `TODO` means `python3 "${CLAUDE_SKILL_DIR}/../../scripts/todo.py"`.
    - **Nothing matches:** run `TODO list` and ask which one they meant.
 3. For several items, run it once for each.
 
-If they want an item deleted outright rather than ticked, ticking is still the way: it's gone from the file after the next walk-in.
+If they're not doing it rather than done with it, that's `/todo-buddy:drop`, which deletes it straight away. Parked items have no tick: drop them, or pick them back up on the board.

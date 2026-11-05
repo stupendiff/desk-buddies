@@ -25,7 +25,7 @@ Run `TODO check`.
 | They want | Do |
 |---|---|
 | Pause or resume the popups | `TODO schedule off` / `TODO schedule on`. The app, venv and config stay. |
-| Different times, file, heading or character | Steps 2 to 5, passing the current values for everything else |
+| Different times, file, heading, character or weekly review | Steps 2 to 5, passing the current values for everything else |
 | Never see it again | That's `/todo-buddy:remove` |
 
 ## 2. The TODO.md
@@ -52,6 +52,7 @@ The defaults are 10:00 (your day), 14:00 (things to close) and 18:00 (carry to t
 - Times are local and 24-hour, comma-separated (`--times 09:30,13:00,17:30`).
 - `--weekends` makes it come every day. `--snooze N` sets a different snooze.
 - `--character` is `avocado` by default. Their own Lottie animation works too: pass the path to its `.json`.
+- **Weekly review: off by default.** Things that aren't for today can be parked under `## Parked` (`/todo-buddy:add` with "park this", or the board). If they want the avocado to bring those back once a week, pass `--review "thu 18:30"` (any day and time). Mention it in one line; don't push it. `--review off` turns it off again.
 
 ## 5. Install and show it
 
@@ -59,10 +60,17 @@ The defaults are 10:00 (your day), 14:00 (things to close) and 18:00 (carry to t
 2. On a yes, run it again without `--dry-run`. The first time takes a minute: it creates a venv in `~/Library/Application Support/todo-buddy/venv` and installs `pywebview` into it, which needs the internet.
 3. Run `TODO run` so they see it now:
    - Tick a box to mark an item done.
+   - **+ N more** shows more of the list; **Open the full list** opens the board, where the order is changed.
    - **Got it** sends it away.
    - **Snooze** brings it back later.
 
-To change a message title, or how many items a slot shows, edit `slots` in `~/Library/Application Support/todo-buddy/config.json`. A re-install keeps those edits for any time that didn't change.
+To change a message title, or how many items a slot shows, edit `slots` in `~/Library/Application Support/todo-buddy/config.json`. A re-install keeps those edits for any time that didn't change. `parked` there names the parked heading (`Parked` by default; `""` turns parking off).
+
+## Updates
+
+The schedule runs a copy of the app, not the plugin itself. After a plugin update, every todo-buddy command, and the plugin's start-of-session hook, refreshes that copy, so nobody has to re-run setup. If a command prints *"Updated the installed avocado…"*, relay it in one line.
+
+New versions of the plugin itself only arrive if auto-update is on for the marketplace, and for desk-buddies it's off unless they turn it on. At the end of a first setup, say it once: *"To get new versions automatically: `/plugin` → Marketplaces → desk-buddies → Enable auto-update."*
 
 ## If it doesn't show up
 

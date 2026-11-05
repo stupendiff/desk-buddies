@@ -1,0 +1,16 @@
+{
+  "description": "Keeps the installed avocado on the same version as the plugin. Silent unless it updated something.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/todo.py\" sync --quiet 2>/dev/null || true",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}

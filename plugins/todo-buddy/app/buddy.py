@@ -4,12 +4,17 @@ Run by launchd (com.stupendiff.todo-buddy) at the times in config.json; the time
 day picks the message. Each item has a checkbox: ticking it marks the line `- [x]` in
 the todo file, and the next walk-in clears ticked items (todolist.py does the writing).
 
+"+ N more" grows the window upward, in place, to show up to EXPAND items; "Open the full list"
+starts the board (board.py), the localhost page where the order is changed. When a weekly
+`review` is set ("thu 18:30"), the avocado brings the parked items back once a week instead.
+
 Config: ~/Library/Application Support/todo-buddy/config.json (or $TODO_BUDDY_CONFIG),
 written by the plugin's setup skill.
 
     python3 buddy.py              # scheduled run: skips weekends unless they're switched on
     python3 buddy.py --now        # show it now, any day
     python3 buddy.py morning      # a particular slot, any day
+    python3 buddy.py --review     # the weekly look at what's parked, now
 """
 import json
 import os
@@ -23,17 +28,24 @@ import objc
 import webview
 from PyObjCTools import AppHelper
 from webview.platforms.cocoa import BrowserView
+from webview.window import FixPoint
 
+import board
 import todolist
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 WIN_W, WIN_H = 340, 480
 MARGIN = 12
+EXPAND = 10     # "+ N more" grows the bubble in place to show this many
+STATE_FILE = os.path.join(todolist.HOME_DIR, "state.json")
+DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 DEFAULTS = {
     "todo_file": "~/TODO.md",
     "section": "Today",          # "" reads every open item in the file
+    "parked": "Parked",          # set down, not for today; "" turns parking off
+    "review": "off",             # or "thu 18:30": the parked items, once a week
     "weekdays_only": True,
     "snooze_minutes": 30,
     "character": "avocado",      # or the path to a Lottie .json
@@ -68,9 +80,13 @@ def pick_slot():
     return max(started, key=lambda s: s["time"]) if started else min(slots, key=lambda s: s["time"])
 
 
+def _bubble(it):
+    return {k: it[k] for k in ("line", "raw", "text")}
+
+
 def build_message(slot):
     """What the bubble says. `{n}` in `sub` is the open count, kept live as items are ticked."""
-    items = todolist.open_items(CFG["todo_file"], CFG["section"].strip())
+    items = todolist.open_items(CFG["todo_file"], CFG["section"].strip(), exclude=CFG["parked"])
     where = f"under {CFG['section']}" if CFG["section"] else "on your list"
     if not items:
         sub = f"Nothing open {where}. Enjoy it."
@@ -78,15 +94,73 @@ def build_message(slot):
         sub = "{n} still open. Carry these into tomorrow:"
     else:
         sub = "{n} open %s. Top %d:" % (where, min(slot["show"], len(items)))
+    show = slot["show"]
     return {"title": slot["title"], "sub": sub, "open": len(items),
-            "items": [{k: it[k] for k in ("line", "raw", "text")} for it in items[: slot["show"]]],
-            "more": max(0, len(items) - slot["show"]),
+            "items": [_bubble(it) for it in items[:show]],
+            "more": max(0, len(items) - show),
+            "extra": [_bubble(it) for it in items[show:EXPAND]],
+            "beyond": max(0, len(items) - max(show, EXPAND)),
             "file": os.path.basename(CFG["todo_file"])}
+
+
+def build_review():
+    """The weekly bubble: what's parked, nothing to tick."""
+    parked = todolist.parked_items(CFG["todo_file"], CFG["parked"]) if CFG["parked"] else []
+    return {"mode": "review", "title": "Parked", "open": len(parked),
+            "thoughts": [p["text"] for p in parked],
+            "sub": "{n} things set down. Pick one up for next week, or let it go.",
+            "items": [], "extra": [], "more": 0, "beyond": 0,
+            "file": os.path.basename(CFG["todo_file"])}
+
+
+def parse_review(raw):
+    """"thu 18:30" -> ("thu", "18:30"); "off" or nothing -> None. ValueError otherwise."""
+    raw = " ".join(str(raw or "").lower().split())
+    if raw in ("", "off", "none"):
+        return None
+    parts = raw.split(" ")
+    if len(parts) == 2 and parts[0][:3] in DAYS and len(parts[1]) == 5 and parts[1][2] == ":":
+        h, m = parts[1].split(":")
+        if h.isdigit() and m.isdigit() and int(h) < 24 and int(m) < 60:
+            return parts[0][:3], parts[1]
+    raise ValueError("Not a review time: %r (a day and a time, like \"thu 18:30\", or off)" % raw)
+
+
+def _state():
+    try:
+        with open(STATE_FILE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def review_due(now=None):
+    """Its day, at or after its time, and not shown yet today.
+
+    "Not shown yet" rather than an exact minute, because launchd runs a missed job once on wake:
+    a Mac asleep at 18:30 still gets the review when it opens at 21:00.
+    """
+    try:
+        when = parse_review(CFG.get("review"))
+    except ValueError:
+        return False
+    now = now or datetime.now()
+    if not when or DAYS[now.weekday()] != when[0] or now.strftime("%H:%M") < when[1]:
+        return False
+    return _state().get("review_shown") != now.date().isoformat()
+
+
+def mark_review_shown():
+    state = _state()
+    state["review_shown"] = datetime.now().date().isoformat()
+    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+    with open(STATE_FILE, "w") as f:
+        json.dump(state, f)
 
 
 def prune():
     """Clear the items ticked since the last walk-in."""
-    gone = todolist.prune_done(CFG["todo_file"], CFG["section"].strip())
+    gone = todolist.prune_done(CFG["todo_file"], CFG["section"].strip(), exclude=CFG["parked"])
     if gone:
         print(f"[buddy] cleared {gone} ticked item(s)", flush=True)
 
@@ -145,7 +219,11 @@ HTML = """
              transform: rotate(45deg); }
   li.done span { color: #8a958a; text-decoration: line-through; }
   .note  { font-size: 11px; color: #b45309; }
-  .more  { font-size: 12px; color: #5b6b5b; margin-top: 4px; }
+  .more  { font-size: 12px; color: #5b6b5b; margin-top: 4px; display: flex; gap: 6px; }
+  .more a { color: #2e7d32; font-weight: 600; text-decoration: none; cursor: pointer; }
+  .more a:hover { text-decoration: underline; }
+  .more #board { margin-left: auto; }
+  li.thought { color: #3b473b; }
   .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; }
   button { font: inherit; font-size: 12px; border-radius: 8px; padding: 6px 12px; cursor: pointer; }
   .snooze { background: transparent; border: 1px solid #c9c3ad; color: #5b6b5b; }
@@ -167,7 +245,7 @@ HTML = """
     <div class="title" id="title"></div>
     <div class="sub" id="sub"></div>
     <ul id="items"></ul>
-    <div class="more" id="more"></div>
+    <div class="more"><span id="more"></span><a id="board" onclick="openBoard()">Open the full list →</a></div>
     <div class="actions">
       <button class="snooze" onclick="leave('snooze')">Snooze __SNOOZE__m</button>
       <button class="ok" onclick="leave('close')">Got it</button>
@@ -188,15 +266,51 @@ function fill() {
   showCount();
   const ul = document.getElementById('items');
   ul.innerHTML = '';
-  MSG.items.forEach(it => {
-    const li = document.createElement('li'), label = document.createElement('label');
-    const box = document.createElement('input'), span = document.createElement('span');
-    box.type = 'checkbox';
-    box.onchange = () => tick(li, box, it);
-    span.textContent = it.text;
-    label.append(box, span); li.appendChild(label); ul.appendChild(li);
+  // The weekly review: what's parked, nothing to tick.
+  (MSG.thoughts || []).forEach(t => {
+    const li = document.createElement('li'); li.className = 'thought'; li.textContent = '· ' + t;
+    ul.appendChild(li);
   });
-  document.getElementById('more').textContent = MSG.more ? `+ ${MSG.more} more in ${MSG.file}` : '';
+  MSG.items.forEach(it => addItem(ul, it));
+  const more = document.getElementById('more');
+  more.textContent = '';
+  if (MSG.more && MSG.extra.length) {
+    const a = document.createElement('a'); a.textContent = `+ ${MSG.more} more`; a.onclick = expand;
+    more.appendChild(a);
+  } else if (MSG.more) more.textContent = `+ ${MSG.more} more`;
+  ul.style.maxHeight = '';
+  if (expanded) { expanded = false; window.pywebview.api.grow(0); }
+}
+
+function addItem(ul, it) {
+  const li = document.createElement('li'), label = document.createElement('label');
+  const box = document.createElement('input'), span = document.createElement('span');
+  box.type = 'checkbox';
+  box.onchange = () => tick(li, box, it);
+  span.textContent = it.text;
+  label.append(box, span); li.appendChild(label); ul.appendChild(li);
+}
+
+// "+ N more": show up to __EXPAND__ items right here, growing the window upward to fit.
+// Past that, the full list is the board.
+let expanded = false;
+function expand() {
+  const ul = document.getElementById('items'), bubble = document.getElementById('bubble');
+  MSG.extra.forEach(it => addItem(ul, it));
+  expanded = true;
+  MSG.sub = MSG.sub.replace(/Top \\d+:/, `Top ${MSG.items.length + MSG.extra.length}:`);
+  showCount();
+  document.getElementById('more').textContent = MSG.beyond ? `+ ${MSG.beyond} more` : '';
+  ul.style.maxHeight = 'none';
+  const need = bubble.offsetHeight + parseInt(getComputedStyle(bubble).bottom) + 12;
+  window.pywebview.api.grow(need).then(got => {
+    if (got < need) ul.style.maxHeight = Math.max(170, ul.offsetHeight - (need - got)) + 'px';
+  });
+}
+
+function openBoard() {
+  const a = document.getElementById('board');
+  window.pywebview.api.board().then(ok => { a.textContent = ok ? 'Opened in your browser' : `Couldn't open it; see the log`; });
 }
 
 function showCount() {
@@ -268,8 +382,29 @@ window.addEventListener('pywebviewready', () => { fill(); setTimeout(enter, 300)
 
 
 class Api:
-    def __init__(self):
+    def __init__(self, review=False):
         self._window = None  # underscore: pywebview exposes public attributes to JS
+        self._review = review
+        self._max_h = WIN_H
+
+    def board(self):
+        try:
+            url = board.launch(CFG["todo_file"])
+            print(f"[buddy] opened the board at {url.split('?')[0]}", flush=True)
+            return True
+        except Exception as e:
+            print(f"[buddy] board error: {e!r}", flush=True)
+            return False
+
+    def grow(self, height):
+        """Make the window `height` tall, bottom edge where it is; 0 puts it back. Returns the height."""
+        h = int(min(max(WIN_H, int(height)), self._max_h))
+        try:
+            self._window.resize(WIN_W, h, fix_point=FixPoint.SOUTH | FixPoint.WEST)
+        except Exception as e:
+            print(f"[buddy] grow error: {e!r}", flush=True)
+            return WIN_H
+        return h
 
     def toggle(self, line, raw, done):
         try:
@@ -294,7 +429,8 @@ class Api:
             AppHelper.callAfter(self._window.native.orderOut_, None)
             time.sleep(CFG["snooze_minutes"] * 60)
             prune()
-            self._window.evaluate_js(f"MSG = {json.dumps(build_message(pick_slot()))}; fill();")
+            msg = build_review() if self._review else build_message(pick_slot())
+            self._window.evaluate_js(f"MSG = {json.dumps(msg)}; fill();")
             AppHelper.callAfter(self._window.native.orderFrontRegardless)
             self._window.evaluate_js("enter()")
             print("[buddy] back from snooze", flush=True)
@@ -321,6 +457,12 @@ def bottom_left():
     return int(x), int(y)
 
 
+def max_height():
+    """The tallest the window can grow from its bottom-left spot and stay on screen."""
+    vis = AppKit.NSScreen.mainScreen().visibleFrame()
+    return max(WIN_H, int(vis.size.height) - 2 * MARGIN)
+
+
 def float_everywhere(window, previous_app):
     """Show on every Space, including over full-screen apps, without taking focus.
 
@@ -345,21 +487,32 @@ def float_everywhere(window, previous_app):
 
 def main():
     scheduled = not ARGS
-    if scheduled and CFG["weekdays_only"] and datetime.now().weekday() >= 5:  # Sat=5, Sun=6
+    review = "--review" in ARGS or (scheduled and review_due())
+    if review:
+        msg = build_review()
+        mark_review_shown()
+        if not msg["open"]:
+            print("[buddy] review: nothing parked", flush=True)
+            return
+    elif scheduled and CFG["weekdays_only"] and datetime.now().weekday() >= 5:  # Sat=5, Sun=6
         return
-    prune()
+    else:
+        prune()
+        msg = build_message(pick_slot())
     html = (HTML
             .replace("__LOTTIE__", read_file(os.path.join(HERE, "lottie_light.min.js")))
             .replace("__CHARACTER__", read_file(character_file()))
             .replace("__SNOOZE__", str(CFG["snooze_minutes"]))
-            .replace("__MSG__", json.dumps(build_message(pick_slot()))))
+            .replace("__EXPAND__", str(EXPAND))
+            .replace("__MSG__", json.dumps(msg)))
     # Accessory from the start (pywebview sets 'regular' on import): no Dock icon, and
     # macOS lets the window float over other apps' full-screen Spaces.
     AppKit.NSApplication.sharedApplication().setActivationPolicy_(
         AppKit.NSApplicationActivationPolicyAccessory)
     previous_app = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
     x, y = bottom_left()
-    api = Api()
+    api = Api(review=review)
+    api._max_h = max_height()
     window = webview.create_window(
         title="", html=html, width=WIN_W, height=WIN_H, x=x, y=y,
         frameless=True, on_top=True, transparent=True, shadow=False,

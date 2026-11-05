@@ -2,18 +2,26 @@
 
 The list (works without setup, on any OS):
   python3 todo.py init                                   # create ~/TODO.md if it's missing
-  python3 todo.py list [--json]                          # open items, numbered
-  python3 todo.py add "TEXT" ["TEXT" ...]                # add items under the configured heading
+  python3 todo.py list [--json]                          # open items, then parked ones, numbered
+  python3 todo.py add "TEXT" ["TEXT" ...] [--park]       # add under the heading (or park it)
   python3 todo.py done "WORDS or NUMBER" [--undo]        # tick one item; cleared at the next popup
+  python3 todo.py drop "WORDS or NUMBER"                 # take one item off the list outright
+  python3 todo.py board                                  # the whole list on a localhost page
 
 The avocado (macOS):
   python3 todo.py check                                  # macOS? installed? config, todo files found
   python3 todo.py preview --todo-file F [--section S]    # the items the avocado would read
   python3 todo.py install --todo-file F [--section S] [--times 10:00,14:00,18:00]
-                          [--weekends] [--snooze 30] [--character avocado|PATH.json] [--dry-run]
+                          [--weekends] [--snooze 30] [--character avocado|PATH.json]
+                          [--review "thu 18:30"|off] [--dry-run]
   python3 todo.py schedule on|off                        # pause or resume; keeps everything
   python3 todo.py run                                    # show the avocado now
   python3 todo.py uninstall [--all]                      # --all also deletes config.json
+  python3 todo.py sync [--quiet]                         # bring the installed avocado up to this version
+
+Every command first syncs: after a plugin update, the copy of the app the schedule runs is
+refreshed from the plugin, so the popup never lags the plugin. The plugin's SessionStart hook
+runs `sync --quiet` too, for people who update and never run a command.
 
 Install makes a venv with pywebview in it, and the schedule runs the avocado with that venv's
 Python, so this script itself needs only the standard library.
@@ -35,6 +43,8 @@ sys.path.insert(0, SRC_APP)
 
 import todolist  # noqa: E402
 
+PLUGIN_JSON = os.path.normpath(os.path.join(HERE, "..", ".claude-plugin", "plugin.json"))
+
 HOME_DIR = todolist.HOME_DIR
 APP_DIR = os.path.join(HOME_DIR, "app")
 VENV = os.path.join(HOME_DIR, "venv")
@@ -44,7 +54,8 @@ PLIST = os.environ.get("TODO_BUDDY_PLIST") or os.path.expanduser(
 LABEL = os.path.basename(PLIST)[: -len(".plist")]
 LOGS = os.environ.get("TODO_BUDDY_LOGS") or os.path.expanduser("~/Library/Logs/todo-buddy")
 # The plugin cache path changes with every version, so the app is copied out of it.
-APP_FILES = ["buddy.py", "todolist.py", "avocado.json", "lottie_light.min.js"]
+APP_FILES = ["buddy.py", "todolist.py", "board.py", "avocado.json", "lottie_light.min.js"]
+DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 SLOT_TEXT = {
     "morning":   {"title": "Your day looks like",            "show": 5},
@@ -85,10 +96,12 @@ def cmd_init(_):
 
 def cmd_list(a):
     path = todolist.todo_path()
-    found = todolist.items(path)
+    found = todolist.listed(path)
     if a.json:
-        print(json.dumps({"todo_file": path, "section": todolist.section(), "items": [
-            {"n": it["n"], "text": it["full"], "section": it["section"]} for it in found]},
+        print(json.dumps({"todo_file": path, "section": todolist.section(),
+                          "parked": todolist.parked(), "items": [
+            {"n": it["n"], "text": it["full"], "section": it["section"],
+             "parked": it.get("parked", False)} for it in found]},
             indent=2, ensure_ascii=False))
         return
     if not os.path.exists(path):
@@ -100,12 +113,24 @@ def cmd_list(a):
     for it in found:
         if it["section"] != current:
             current = it["section"]
-            print(current or "(no heading)")
+            print((current or "(no heading)") + (" (parked, not for today)" if it.get("parked") else ""))
         print(f"  {it['n']}. {it['full']}")
 
 
 def cmd_add(a):
     path = todolist.todo_path()
+    if a.park:
+        name = todolist.parked()
+        if not name:
+            sys.exit("Parking is off (\"parked\" is empty in config.json). Nothing added.")
+        added, skipped = todolist.park(path, a.text, name)
+        for t in added:
+            print(f"Parked under ## {name} in {path}: {t}")
+        for t in skipped:
+            print(f"Already parked: {t}")
+        if not added and not skipped:
+            sys.exit("Nothing to add.")
+        return
     name = todolist.section()
     added, skipped = todolist.add(path, a.text, name)
     where = f"under ## {name}" if name else "at the end"
@@ -119,7 +144,7 @@ def cmd_add(a):
 
 def cmd_done(a):
     path = todolist.todo_path()
-    found = todolist.find(todolist.items(path, ticked=a.undo), a.query)
+    found = todolist.find(todolist.items(path, ticked=a.undo, exclude=todolist.parked()), a.query)
     state = "ticked" if a.undo else "open"
     if not found:
         print(f"No {state} item matches {a.query!r}. Nothing changed.")
@@ -139,6 +164,35 @@ def cmd_done(a):
     else:
         print(f"Ticked: {it['full']}. It's under ## {it['section']}, which the avocado doesn't "
               f"read, so it stays there ticked.")
+
+
+def cmd_drop(a):
+    path = todolist.todo_path()
+    found = todolist.find(todolist.listed(path), a.query)
+    if not found:
+        print(f"No open or parked item matches {a.query!r}. Nothing changed.")
+        sys.exit(2)
+    if len(found) > 1:
+        print(f"{len(found)} items match {a.query!r}. Nothing changed; say which:")
+        for it in found:
+            print(f"  {it['n']}. {it['full']}")
+        sys.exit(2)
+    it = found[0]
+    if not todolist.drop(path, it):
+        sys.exit("The file changed while reading it. Nothing changed; try again.")
+    print(f"Dropped: {it['full']}. It's off the list, sub-items and all.")
+
+
+def cmd_board(_):
+    import board
+    path = todolist.todo_path()
+    todolist.init(path)
+    try:
+        url = board.launch(path, open_browser=platform.system() == "Darwin" or bool(os.environ.get("DISPLAY")))
+    except RuntimeError as e:
+        sys.exit(str(e))
+    print(f"The board is open in your browser: {url}\n"
+          f"It stops itself after {board.IDLE_MINUTES} minutes unused. Every change saves as it's made.")
 
 
 # ── The avocado ────────────────────────────────────────────────────────────────
@@ -165,7 +219,9 @@ def is_installed():
 def cmd_check(_):
     out = {"macos": platform.system() == "Darwin", "macos_version": platform.mac_ver()[0],
            "python": sys.executable, "venv": os.path.exists(venv_python()),
-           "installed": is_installed()}
+           "installed": is_installed(), "plugin_version": plugin_version()}
+    if out["installed"]:
+        out["installed_version"] = installed_version()
     if out["installed"]:
         out["schedule_loaded"] = launchctl("print", f"{domain()}/{LABEL}").returncode == 0
     if os.path.exists(CONFIG):
@@ -223,10 +279,26 @@ def build_slots(times, old_slots):
     return slots
 
 
-def plist_xml(python, times):
+def parse_review(raw):
+    """"thu 18:30" -> ("thu", "18:30"); "off" -> None. ValueError otherwise."""
+    raw = " ".join(str(raw or "").lower().split())
+    if raw in ("", "off", "none"):
+        return None
+    parts = raw.split(" ")
+    if len(parts) != 2 or parts[0][:3] not in DAYS:
+        raise ValueError(f'Not a review time: {raw!r} (a day and a time, like "thu 18:30", or off)')
+    return parts[0][:3], parse_times(parts[1])[0]
+
+
+def plist_xml(python, times, review=None):
     intervals = "\n".join(
         f"    <dict><key>Hour</key><integer>{int(t[:2])}</integer>"
         f"<key>Minute</key><integer>{int(t[3:])}</integer></dict>" for t in times)
+    if review:
+        # launchd counts weekdays from Sunday = 0.
+        intervals += (f"\n    <dict><key>Weekday</key><integer>{(DAYS.index(review[0]) + 1) % 7}"
+                      f"</integer><key>Hour</key><integer>{int(review[1][:2])}</integer>"
+                      f"<key>Minute</key><integer>{int(review[1][3:])}</integer></dict>")
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -271,11 +343,13 @@ def ensure_venv():
 def cmd_install(a):
     if platform.system() != "Darwin":
         sys.exit("The avocado is Mac-only for now. The todo list itself still works.")
+    old = load_config() if os.path.exists(CONFIG) else {}
     try:
         times = parse_times(a.times)
+        review_raw = a.review if a.review is not None else old.get("review", "off")
+        review = parse_review(review_raw)
     except ValueError as e:
         sys.exit(str(e))
-    old = load_config() if os.path.exists(CONFIG) else {}
     character = a.character or old.get("character", "avocado")
     if not character_ok(character):
         sys.exit(f"No character {character!r}. Use avocado, or the path to a Lottie .json file.")
@@ -287,9 +361,11 @@ def cmd_install(a):
         "snooze_minutes": a.snooze,
         "character": character,
         "slots": build_slots(times, old.get("slots", [])),
+        "parked": old.get("parked", todolist.DEFAULT_PARKED),
+        "review": f"{review[0]} {review[1]}" if review else "off",
         "paused": False,
     })
-    plist = plist_xml(venv_python(), times)
+    plist = plist_xml(venv_python(), times, review)
     if a.dry_run:
         print(f"Would write {CONFIG}:\n{json.dumps(config, indent=2, ensure_ascii=False)}\n")
         print(f"Would {'reuse' if os.path.exists(venv_python()) else 'create'} the venv {VENV}"
@@ -302,8 +378,7 @@ def cmd_install(a):
     todolist.init(os.path.expanduser(a.todo_file))
     os.makedirs(APP_DIR, exist_ok=True)
     os.makedirs(LOGS, exist_ok=True)
-    for name in APP_FILES:
-        shutil.copy2(os.path.join(SRC_APP, name), os.path.join(APP_DIR, name))
+    copy_app()
     save_config(config)
     os.makedirs(os.path.dirname(PLIST), exist_ok=True)
     with open(PLIST, "w") as f:
@@ -314,7 +389,9 @@ def cmd_install(a):
     if r.returncode:
         sys.exit(f"launchctl bootstrap failed: {r.stderr.strip()}")
     print(f"Installed. Runs at {', '.join(times)}"
-          f"{' on weekdays' if config['weekdays_only'] else ' every day'}.\nConfig: {CONFIG}")
+          f"{' on weekdays' if config['weekdays_only'] else ' every day'}"
+          + (f", and shows what's parked on {review[0].title()} at {review[1]}" if review else "")
+          + f".\nConfig: {CONFIG}")
 
 
 def cmd_schedule(a):
@@ -337,16 +414,97 @@ def cmd_schedule(a):
     save_config(cfg)
 
 
-def cmd_run(_):
+def cmd_run(a):
     if platform.system() != "Darwin":
         sys.exit("The avocado is Mac-only for now. The todo list itself still works.")
     if not (os.path.exists(os.path.join(APP_DIR, "buddy.py")) and os.path.exists(venv_python())):
         sys.exit("The avocado isn't set up on this Mac yet. Run setup first.")
+    if a.review and not todolist.parked_items(todolist.todo_path(), todolist.parked()):
+        sys.exit("Nothing is parked, so there's nothing to review.")
     os.makedirs(LOGS, exist_ok=True)
     log = open(os.path.join(LOGS, "out.log"), "a")
-    subprocess.Popen([venv_python(), os.path.join(APP_DIR, "buddy.py"), "--now"], cwd=APP_DIR,
+    subprocess.Popen([venv_python(), os.path.join(APP_DIR, "buddy.py"),
+                      "--review" if a.review else "--now"], cwd=APP_DIR,
                      stdout=log, stderr=log, start_new_session=True)
-    print("The avocado is walking in at the bottom-left of the screen.")
+    print("The avocado is walking in at the bottom-left of the screen"
+          + (" with what's parked." if a.review else "."))
+
+
+# ── Keeping the installed copy current ─────────────────────────────────────────
+
+
+def plugin_version():
+    try:
+        with open(PLUGIN_JSON) as f:
+            return json.load(f).get("version", "")
+    except (OSError, ValueError):
+        return ""
+
+
+def installed_version():
+    try:
+        with open(os.path.join(APP_DIR, "VERSION")) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def copy_app():
+    os.makedirs(APP_DIR, exist_ok=True)
+    for name in APP_FILES:
+        shutil.copy2(os.path.join(SRC_APP, name), os.path.join(APP_DIR, name))
+    with open(os.path.join(APP_DIR, "VERSION"), "w") as f:
+        f.write(plugin_version() + "\n")
+
+
+def _newer(a, b):
+    """Is version a newer than b? A missing b counts as older."""
+    def key(v):
+        return [int(x) if x.isdigit() else 0 for x in re.split(r"[.\-+]", v)]
+    return bool(a) and (not b or key(a) > key(b))
+
+
+def sync():
+    """Bring the installed app up to this plugin's version. Returns a line to print, or "".
+
+    Only ever moves forward, so an older copy of the plugin still in the cache can't undo a
+    newer install. The schedule file is rewritten only when it would read differently, and the
+    venv is left alone (it holds only pywebview).
+    """
+    if not is_installed():
+        return ""
+    have, mine = installed_version(), plugin_version()
+    if not _newer(mine, have):
+        return ""
+    copy_app()
+    cfg = load_config()
+    try:
+        times = [s["time"] for s in cfg.get("slots", [])] or ["10:00", "14:00", "18:00"]
+        review = parse_review(cfg.get("review", "off"))
+    except ValueError:
+        review = None
+    plist = plist_xml(venv_python(), times, review)
+    try:
+        with open(PLIST) as f:
+            same = f.read() == plist
+    except OSError:
+        same = False
+    if not same:
+        with open(PLIST, "w") as f:
+            f.write(plist)
+        if not cfg.get("paused"):
+            launchctl("bootout", f"{domain()}/{LABEL}")
+            launchctl("bootstrap", domain(), PLIST)
+    return f"Updated the installed avocado from {have or 'an older version'} to {mine}."
+
+
+def cmd_sync(a):
+    try:
+        line = sync()
+    except Exception as e:      # the hook must never get in the way of a session
+        line = "" if a.quiet else f"Couldn't update the installed avocado: {e!r}"
+    if line or not a.quiet:
+        print(line or f"The installed avocado is current ({installed_version() or 'not installed'}).")
 
 
 def cmd_uninstall(a):
@@ -373,11 +531,16 @@ def main():
     s.set_defaults(fn=cmd_list)
     s = sub.add_parser("add")
     s.add_argument("text", nargs="+")
+    s.add_argument("--park", action="store_true", help="set it down under the parked heading")
     s.set_defaults(fn=cmd_add)
     s = sub.add_parser("done")
     s.add_argument("query", help="the number from `list`, or words from the item")
     s.add_argument("--undo", action="store_true")
     s.set_defaults(fn=cmd_done)
+    s = sub.add_parser("drop")
+    s.add_argument("query", help="the number from `list`, or words from the item")
+    s.set_defaults(fn=cmd_drop)
+    sub.add_parser("board").set_defaults(fn=cmd_board)
     sub.add_parser("check").set_defaults(fn=cmd_check)
     for name, fn in [("preview", cmd_preview), ("install", cmd_install)]:
         s = sub.add_parser(name)
@@ -389,15 +552,28 @@ def main():
             s.add_argument("--weekends", action="store_true")
             s.add_argument("--snooze", type=int, default=30)
             s.add_argument("--character", default=None)
+            s.add_argument("--review", default=None, help='"thu 18:30", or off')
             s.add_argument("--dry-run", action="store_true")
     s = sub.add_parser("schedule")
     s.add_argument("state", choices=["on", "off"])
     s.set_defaults(fn=cmd_schedule)
-    sub.add_parser("run").set_defaults(fn=cmd_run)
+    s = sub.add_parser("run")
+    s.add_argument("--review", action="store_true", help="the weekly look at what's parked")
+    s.set_defaults(fn=cmd_run)
     s = sub.add_parser("uninstall")
     s.add_argument("--all", action="store_true")
     s.set_defaults(fn=cmd_uninstall)
+    s = sub.add_parser("sync")
+    s.add_argument("--quiet", action="store_true", help="say nothing unless it updated")
+    s.set_defaults(fn=cmd_sync)
     a = p.parse_args()
+    if a.cmd not in ("sync", "uninstall", "install"):
+        try:
+            line = sync()
+            if line:
+                print(line, file=sys.stderr)    # stderr: `check` and `list --json` stay JSON
+        except Exception:
+            pass
     a.fn(a)
 
 
